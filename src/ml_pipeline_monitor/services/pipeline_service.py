@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,6 +36,42 @@ from ml_pipeline_monitor.ml.pipeline import CLF_REGISTRY, REG_REGISTRY, MLPipeli
 
 ProgressCallback = Callable[[str, float, str], None]
 LOGGER = get_app_logger("pipeline_service")
+
+
+def _retry_with_backoff(
+    func: Callable,
+    *args,
+    max_retries: int = 3,
+    base_delay: float = 1.0,
+    max_delay: float = 30.0,
+    **kwargs,
+) -> Any:
+    """Execute a function with bounded exponential backoff retry.
+
+    Retries on any exception. Delays grow exponentially (base_delay * 2^attempt)
+    capped at max_delay. On final failure, the last exception is re-raised.
+    """
+    last_exception: Exception | None = None
+    for attempt in range(max_retries + 1):
+        try:
+            return func(*args, **kwargs)
+        except Exception as exc:
+            last_exception = exc
+            if attempt < max_retries:
+                delay = min(base_delay * (2**attempt), max_delay)
+                LOGGER.warning(
+                    "Pipeline attempt %d/%d failed: %s; retrying in %.1fs",
+                    attempt + 1,
+                    max_retries + 1,
+                    exc,
+                    delay,
+                )
+                time.sleep(delay)
+            else:
+                LOGGER.error(
+                    "Pipeline failed after %d attempts: %s", max_retries + 1, exc
+                )
+    raise last_exception  # type: ignore[misc]
 
 
 def list_experiments(limit: int = 200) -> list[dict[str, Any]]:
@@ -176,11 +213,15 @@ def run_pipeline_and_persist(
             enforce_quality_gate=quality_gate["enabled"],
         )
 
-        result: PipelineResult = pipeline.run(
+        result: PipelineResult = _retry_with_backoff(
+            pipeline.run,
             ds["X_train"],
             ds["X_test"],
             ds["y_train"],
             ds["y_test"],
+            max_retries=int(pipeline_cfg.get("pipeline_max_retries", 3)),
+            base_delay=float(pipeline_cfg.get("pipeline_retry_base_delay", 1.0)),
+            max_delay=float(pipeline_cfg.get("pipeline_retry_max_delay", 30.0)),
         )
     except Exception as exc:
         # Record failed pipeline run

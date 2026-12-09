@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -18,6 +20,40 @@ _SEVERITY_ALIASES = {
     "warning": "warning",
     "warn": "warning",
 }
+
+# ---------------------------------------------------------------------------
+# Alert deduplication
+# ---------------------------------------------------------------------------
+
+_ALERT_DEDUPE_WINDOW_SECONDS = 300  # 5 minutes
+_recent_alerts: dict[str, float] = {}
+
+
+def _alert_dedupe_key(severity: str, alert_type: str, message: str) -> str:
+    """Build a stable dedupe key from alert content."""
+    raw = f"{severity}:{alert_type}:{message}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _is_duplicate_alert(severity: str, alert_type: str, message: str) -> bool:
+    """Return True if an identical alert was emitted within the dedupe window."""
+    now = time.time()
+    key = _alert_dedupe_key(severity, alert_type, message)
+    last = _recent_alerts.get(key)
+    if last is not None and (now - last) < _ALERT_DEDUPE_WINDOW_SECONDS:
+        return True
+    _recent_alerts[key] = now
+    # Prune stale entries to prevent unbounded growth
+    stale = [k for k, v in _recent_alerts.items() if now - v > _ALERT_DEDUPE_WINDOW_SECONDS]
+    for k in stale:
+        _recent_alerts.pop(k, None)
+    return False
+
+
+def set_alert_dedup_window(seconds: int) -> None:
+    """Configure the alert deduplication window in seconds."""
+    global _ALERT_DEDUPE_WINDOW_SECONDS
+    _ALERT_DEDUPE_WINDOW_SECONDS = max(1, int(seconds))
 
 
 def _normalize_severity(severity: str) -> str:
@@ -54,6 +90,9 @@ def _persist_alert_event(
 def emit_console_alert(severity: str, message: str) -> dict[str, str]:
     """Emit a console/file alert event and return the normalized payload."""
     sev = _normalize_severity(severity)
+    if _is_duplicate_alert(sev, "console", message):
+        LOGGER.debug("Suppressed duplicate console alert: %s", message)
+        return {"severity": sev, "message": message, "deduplicated": True}
     if sev == "critical":
         LOGGER.error("ALERT: %s", message)
     elif sev == "warning":
@@ -62,7 +101,7 @@ def emit_console_alert(severity: str, message: str) -> dict[str, str]:
         LOGGER.info("ALERT: %s", message)
 
     _persist_alert_event(severity=sev, alert_type="console", message=message)
-    return {"severity": sev, "message": message}
+    return {"severity": sev, "message": message, "deduplicated": False}
 
 
 def _resolve_alert_sink() -> Path:
@@ -82,6 +121,9 @@ def emit_email_alert(
 ) -> dict[str, str]:
     """Simulate an email alert by appending a JSON record to the local sink file."""
     sev = _normalize_severity(severity)
+    if _is_duplicate_alert(sev, "email", f"{subject}:{message}"):
+        LOGGER.debug("Suppressed duplicate email alert: %s", message)
+        return {"severity": sev, "subject": str(subject), "deduplicated": True}
     payload = {
         "time": datetime.now(UTC).isoformat(timespec="seconds"),
         "severity": sev,
@@ -107,4 +149,4 @@ def emit_email_alert(
     )
 
     LOGGER.info("SIMULATED_EMAIL_ALERT: %s", json.dumps(payload, default=str))
-    return {"severity": sev, "subject": str(subject), "sink": str(sink)}
+    return {"severity": sev, "subject": str(subject), "sink": str(sink), "deduplicated": False}

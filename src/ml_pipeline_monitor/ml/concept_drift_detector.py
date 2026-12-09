@@ -531,6 +531,81 @@ class ConceptDriftDetector:
             "EDDM": self.eddm.update(error_indicator),
         }
 
+    def update_stream(
+        self, error_indicators: list[float]
+    ) -> dict[str, DriftAlert]:
+        """Feed a stream of error indicators to all detectors.
+
+        Returns the final alert from each detector after processing the full
+        stream. Concept drift is signalled when any detector's drift_detected
+        is True at any point in the stream.
+        """
+        for indicator in error_indicators:
+            self.update(indicator)
+        return {
+            "ADWIN": DriftAlert(
+                detector="ADWIN",
+                triggered=self.adwin.drift_detected,
+                drift_detected=self.adwin.drift_detected,
+                n_samples=self.adwin._width,
+                metric_value=round(
+                    self.adwin._total / self.adwin._width if self.adwin._width > 0 else 0.0,
+                    5,
+                ),
+                threshold=round(self.adwin.delta, 6),
+                details={"window_width": self.adwin._width, "stream_processed": True},
+            ),
+            "PageHinkley": DriftAlert(
+                detector="PageHinkley",
+                triggered=self.page_hinkley.drift_detected,
+                drift_detected=self.page_hinkley.drift_detected,
+                n_samples=self.page_hinkley._n,
+                metric_value=round(
+                    self.page_hinkley._cum_sum - self.page_hinkley._min_cum_sum, 5
+                ),
+                threshold=round(self.page_hinkley.lambda_threshold, 5),
+                details={
+                    "mean": round(self.page_hinkley._mean, 5),
+                    "cum_sum": round(self.page_hinkley._cum_sum, 5),
+                    "stream_processed": True,
+                },
+            ),
+            "DDM": DriftAlert(
+                detector="DDM",
+                triggered=self.ddm.drift_detected or self.ddm._warning_zone,
+                drift_detected=self.ddm.drift_detected,
+                n_samples=self.ddm._n,
+                metric_value=round(self.ddm._mean + self.ddm._std, 5),
+                threshold=round(
+                    (self.ddm._baseline_mean or 0.0)
+                    + self.ddm.drift_level * (self.ddm._baseline_std or 0.0),
+                    5,
+                ),
+                details={
+                    "p_mean": round(self.ddm._mean, 5),
+                    "baseline_mean": round(self.ddm._baseline_mean or 0.0, 5),
+                    "warning_zone": self.ddm._warning_zone,
+                    "stream_processed": True,
+                },
+            ),
+            "EDDM": DriftAlert(
+                detector="EDDM",
+                triggered=self.eddm.drift_detected or self.eddm._warning_zone,
+                drift_detected=self.eddm.drift_detected,
+                n_samples=self.eddm._total_samples,
+                metric_value=round(self.eddm._n_errors / max(1, self.eddm._total_samples), 5),
+                threshold=None,
+                details={
+                    "n_errors": self.eddm._n_errors,
+                    "error_rate": round(
+                        self.eddm._n_errors / max(1, self.eddm._total_samples), 5
+                    ),
+                    "warning_zone": self.eddm._warning_zone,
+                    "stream_processed": True,
+                },
+            ),
+        }
+
     def any_drift(self) -> bool:
         """Return True if any detector has signalled drift."""
         return any(

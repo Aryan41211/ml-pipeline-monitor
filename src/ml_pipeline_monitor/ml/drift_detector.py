@@ -222,3 +222,136 @@ def run_drift_analysis(
         "average_psi": round(avg_psi, 5),
         "feature_results": results,
     }
+
+
+# ---------------------------------------------------------------------------
+# Multivariate drift detection (energy distance)
+# ---------------------------------------------------------------------------
+
+
+def _energy_distance_statistic(
+    ref: np.ndarray,
+    cur: np.ndarray,
+) -> float:
+    """
+    Compute the energy distance statistic between two multivariate samples.
+
+    Energy distance measures the distance between two probability
+    distributions. For samples X (reference) and Y (current):
+
+        D(X, Y) = 2 * E|X - Y| - E|X - X'| - E|Y - Y'|
+
+    where |.| is Euclidean distance. Larger values indicate greater
+    distributional difference. This is a true multivariate test — it
+    detects shifts in the joint distribution that univariate per-feature
+    tests (KS, PSI) can miss when features shift in a coordinated way.
+
+    Returns a non-negative float; 0 means identical distributions.
+    """
+    ref = np.asarray(ref, dtype=float)
+    cur = np.asarray(cur, dtype=float)
+    n_ref = ref.shape[0]
+    n_cur = cur.shape[0]
+    if n_ref < 2 or n_cur < 2 or ref.shape[1] != cur.shape[1]:
+        return 0.0
+
+    def _mean_pairwise_dist(a: np.ndarray, b: np.ndarray) -> float:
+        # Efficient pairwise Euclidean distance via (a-b)^2 = a^2 + b^2 - 2ab.
+        a_sq = np.sum(a * a, axis=1, keepdims=True)  # (n_a, 1)
+        b_sq = np.sum(b * b, axis=1, keepdims=True).T  # (1, n_b)
+        ab = a @ b.T  # (n_a, n_b)
+        d2 = np.maximum(a_sq + b_sq - 2.0 * ab, 0.0)
+        return float(np.sqrt(d2).mean())
+
+    d_xy = _mean_pairwise_dist(ref, cur)       # E|X - Y|
+    d_xx = _mean_pairwise_dist(ref, ref)       # E|X - X'|
+    d_yy = _mean_pairwise_dist(cur, cur)       # E|Y - Y'|
+
+    return float(2.0 * d_xy - d_xx - d_yy)
+
+
+def detect_multivariate_drift(
+    reference: np.ndarray,
+    current: np.ndarray,
+    *,
+    n_permutations: int = 200,
+    alpha: float = 0.05,
+    seed: int = 42,
+) -> dict[str, Any]:
+    """
+    Multivariate drift detection via energy distance with permutation test.
+
+    Computes the observed energy distance between reference and current
+    samples, then builds a null distribution by permuting labels across the
+    pooled sample. The p-value is the fraction of permutations whose
+    energy distance exceeds the observed value.
+
+    Parameters
+    ----------
+    reference : np.ndarray
+        Reference (baseline) multivariate sample, shape (n_ref, n_features).
+    current : np.ndarray
+        Current multivariate sample, shape (n_cur, n_features).
+    n_permutations : int
+        Number of permutations for the null distribution (default 200).
+    alpha : float
+        Significance level (default 0.05).
+    seed : int
+        Random seed for reproducibility (default 42).
+
+    Returns
+    -------
+    dict with keys:
+        statistic : float       observed energy distance
+        p_value   : float       permutation p-value
+        drift_detected : bool   True if p_value < alpha
+        n_reference : int
+        n_current : int
+        n_features : int
+    """
+    ref = np.asarray(reference, dtype=float)
+    cur = np.asarray(current, dtype=float)
+    n_ref, n_cur = ref.shape[0], cur.shape[0]
+    n_features = ref.shape[1] if ref.ndim == 2 else 0
+
+    if n_ref < 2 or n_cur < 2 or n_features == 0 or ref.shape[1] != cur.shape[1]:
+        return {
+            "statistic": 0.0,
+            "p_value": 1.0,
+            "drift_detected": False,
+            "n_reference": n_ref,
+            "n_current": n_cur,
+            "n_features": 0,
+            "note": "insufficient data or dimension mismatch",
+        }
+
+    observed = _energy_distance_statistic(ref, cur)
+
+    # Permutation test: pool and shuffle labels.
+    pooled = np.vstack([ref, cur])
+    n_total = n_ref + n_cur
+    rng = np.random.default_rng(seed)
+    count_ge = 0
+
+    for _ in range(n_permutations):
+        perm = rng.permutation(n_total)
+        perm_ref = pooled[perm[:n_ref]]
+        perm_cur = pooled[perm[n_ref:]]
+        stat = _energy_distance_statistic(perm_ref, perm_cur)
+        if stat >= observed:
+            count_ge += 1
+
+    p_value = (count_ge + 1) / (n_permutations + 1)  # +1 smoothing
+    drift_detected = bool(p_value < alpha)
+
+    return {
+        "statistic": round(float(observed), 6),
+        "p_value": round(float(p_value), 6),
+        "drift_detected": drift_detected,
+        "n_reference": int(n_ref),
+        "n_current": int(n_cur),
+        "n_features": int(n_features),
+        "n_permutations": int(n_permutations),
+        "alpha": float(alpha),
+    }
+

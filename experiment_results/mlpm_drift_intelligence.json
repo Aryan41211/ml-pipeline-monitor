@@ -1,0 +1,186 @@
+{
+  "experiment_id": "mlpm_drift_intelligence_20261212_175021",
+  "timestamp": "2026-12-12T17:50:21.446292+00:00",
+  "environment": {
+    "python": "3.12.10 (tags/v3.12.10:0cc8128, Apr  8 2025, 12:21:36) [MSC v.1943 64 bit (AMD64)]",
+    "device": "CPU-only"
+  },
+  "calibrated_thresholds": {
+    "ks": 0.9,
+    "psi": 0.05,
+    "js": 0.05,
+    "wass": 0.25
+  },
+  "n_dev_scenarios": 54,
+  "n_holdout_scenarios": 36,
+  "heldout_eval_sec": 167.83,
+  "batch_methods": {
+    "KS": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "fpr": 0.0,
+      "fnr": 1.0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 3,
+      "fn": 33
+    },
+    "PSI": {
+      "precision": 1.0,
+      "recall": 0.9394,
+      "f1": 0.9688,
+      "fpr": 0.0,
+      "fnr": 0.0606,
+      "tp": 31,
+      "fp": 0,
+      "tn": 3,
+      "fn": 2
+    },
+    "JS": {
+      "precision": 0.9167,
+      "recall": 1.0,
+      "f1": 0.9565,
+      "fpr": 1.0,
+      "fnr": 0.0,
+      "tp": 33,
+      "fp": 3,
+      "tn": 0,
+      "fn": 0
+    },
+    "Wasserstein": {
+      "precision": 0.0,
+      "recall": 0.0,
+      "f1": 0.0,
+      "fpr": 0.0,
+      "fnr": 1.0,
+      "tp": 0,
+      "fp": 0,
+      "tn": 3,
+      "fn": 33
+    },
+    "Multivariate": {
+      "precision": 0.9167,
+      "recall": 1.0,
+      "f1": 0.9565,
+      "fpr": 1.0,
+      "fnr": 0.0,
+      "tp": 33,
+      "fp": 3,
+      "tn": 0,
+      "fn": 0
+    }
+  },
+  "streaming": {
+    "ADWIN": {
+      "trials": 9,
+      "detected": 0,
+      "detection_rate": 0.0,
+      "mean_delay": null,
+      "p50_delay": null,
+      "p95_delay": null,
+      "max_delay": null,
+      "never_detected": 9
+    },
+    "PageHinkley": {
+      "trials": 9,
+      "detected": 9,
+      "detection_rate": 1.0,
+      "mean_delay": 70.44,
+      "p50_delay": 61.0,
+      "p95_delay": 110.0,
+      "max_delay": 112.0,
+      "never_detected": 0
+    },
+    "DDM": {
+      "trials": 9,
+      "detected": 0,
+      "detection_rate": 0.0,
+      "mean_delay": null,
+      "p50_delay": null,
+      "p95_delay": null,
+      "max_delay": null,
+      "never_detected": 9
+    },
+    "EDDM": {
+      "trials": 9,
+      "detected": 0,
+      "detection_rate": 0.0,
+      "mean_delay": null,
+      "p50_delay": null,
+      "p95_delay": null,
+      "max_delay": null,
+      "never_detected": 9
+    }
+  },
+  "arl": {
+    "ADWIN": {
+      "mean_arl": 2000.0,
+      "min_arl": 2000.0
+    },
+    "PageHinkley": {
+      "mean_arl": 655.4,
+      "min_arl": 588.0
+    },
+    "DDM": {
+      "mean_arl": 2000.0,
+      "min_arl": 2000.0
+    },
+    "EDDM": {
+      "mean_arl": 2000.0,
+      "min_arl": 2000.0
+    }
+  },
+  "feature_contribution_example": [
+    {
+      "feature": "f4",
+      "psi": 1.04169,
+      "ks_1_minus_p": 1.0
+    },
+    {
+      "feature": "f3",
+      "psi": 1.00821,
+      "ks_1_minus_p": 1.0
+    },
+    {
+      "feature": "f2",
+      "psi": 1.00062,
+      "ks_1_minus_p": 1.0
+    },
+    {
+      "feature": "f0",
+      "psi": 0.99725,
+      "ks_1_minus_p": 1.0
+    },
+    {
+      "feature": "f1",
+      "psi": 0.91397,
+      "ks_1_minus_p": 1.0
+    },
+    {
+      "feature": "f6",
+      "psi": 0.02284,
+      "ks_1_minus_p": 0.06423
+    },
+    {
+      "feature": "f5",
+      "psi": 0.01584,
+      "ks_1_minus_p": 0.14045
+    },
+    {
+      "feature": "f8",
+      "psi": 0.01533,
+      "ks_1_minus_p": 0.17178
+    },
+    {
+      "feature": "f7",
+      "psi": 0.00867,
+      "ks_1_minus_p": 0.04578
+    },
+    {
+      "feature": "f9",
+      "psi": 0.00867,
+      "ks_1_minus_p": 0.80043
+    }
+  ]
+}

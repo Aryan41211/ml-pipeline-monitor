@@ -278,7 +278,27 @@ def calibrate_batch_thresholds(
     """Choose per-method thresholds maximizing F1 on the dev set.
 
     Dev scenarios must be disjoint from held-out evaluation scenarios.
+
+    Detector scores are computed ONCE per scenario and cached, so sweeping
+    thresholds is cheap (no recomputation of the expensive multivariate
+    permutation test).
     """
+    # Pre-compute detector scores for every dev scenario once.
+    scored: list[dict[str, Any]] = []
+    for scen in dev_scenarios:
+        ref, cur = make_batch_scenario(
+            drift_type=scen["drift_type"],
+            intensity=scen["intensity"],
+            n_samples=scen["n_samples"],
+            n_features=n_features,
+            seed=scen["seed"],
+        )
+        res = evaluate_batch_on_scenario(ref, cur, {
+            "ks": 0.95, "psi": 0.10, "js": 0.10, "wass": 0.5,
+        })
+        res["expected_drift"] = scen["expected_drift"]
+        scored.append(res)
+
     best: dict[str, float] = {
         "ks": 0.95, "psi": 0.10, "js": 0.10, "wass": 0.5,
     }
@@ -288,19 +308,11 @@ def calibrate_batch_thresholds(
         best_f1 = -1.0
         for thr in cands:
             thr = float(thr)
-            trial_results = []
-            for scen in dev_scenarios:
-                ref, cur = make_batch_scenario(
-                    drift_type=scen["drift_type"],
-                    intensity=scen["intensity"],
-                    n_samples=scen["n_samples"],
-                    n_features=n_features,
-                    seed=scen["seed"],
-                )
-                res = evaluate_batch_on_scenario(ref, cur, {
-                    "ks": 0.95, "psi": 0.10, "js": 0.10, "wass": 0.5,
-                })
-                # Override the method under calibration.
+            trial_results: list[dict[str, Any]] = []
+            for res in scored:
+                detected = bool(res["ks_detected"]) or bool(res["psi_detected"]) or \
+                    bool(res["js_detected"]) or bool(res["wass_detected"]) or \
+                    bool(res["mv_detected"])
                 if method == "ks":
                     res["ks_detected"] = bool(res["ks_score"] > (1.0 - thr))
                 elif method == "psi":
@@ -309,12 +321,9 @@ def calibrate_batch_thresholds(
                     res["js_detected"] = bool(res["js_score"] > thr)
                 elif method == "wass":
                     res["wass_detected"] = bool(res["wass_score"] > thr)
-                res["expected_drift"] = scen["expected_drift"]
-                res["detected"] = (
-                    res["ks_detected"] or res["psi_detected"]
-                    or res["js_detected"] or res["wass_detected"]
-                    or res["mv_detected"]
-                )
+                res["detected"] = bool(res["ks_detected"]) or bool(res["psi_detected"]) or \
+                    bool(res["js_detected"]) or bool(res["wass_detected"]) or \
+                    bool(res["mv_detected"])
                 trial_results.append(res)
             m = batch_metrics(trial_results)
             if m["f1"] > best_f1:

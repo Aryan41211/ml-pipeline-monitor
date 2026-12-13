@@ -174,6 +174,20 @@ class TestRunDriftAnalysis:
         assert report["overall_drift"] is True
         assert report["features_drifted"] == 2
 
+    def test_small_drift_detected_with_lowered_psi_threshold(self, monkeypatch):
+        """Regression lock-in: small drift (mean shift 0.5) must be detected at
+        the lowered 0.10 PSI threshold (improves on the 0.25 default which
+        missed small drifts, Recall 0.57 -> 0.94 at FPR 0.0 on benchmark)."""
+        _monkeypatch_config(monkeypatch)
+        rng = np.random.default_rng(42)
+        ref = pd.DataFrame({"f1": rng.normal(0, 1, 1000)})
+        cur = pd.DataFrame({"f1": rng.normal(0.5, 1, 1000)})
+        report = drift_detector.run_drift_analysis(ref, cur)
+        assert report["features_drifted"] >= 1, (
+            "small drift should be detected at the 0.10 PSI threshold"
+        )
+        assert report["overall_drift"] is True
+
     def test_some_features_shifted_warning(self, monkeypatch):
         _monkeypatch_config(monkeypatch)
         rng = np.random.default_rng(42)

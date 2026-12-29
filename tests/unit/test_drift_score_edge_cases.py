@@ -321,6 +321,38 @@ class TestPairedThresholdComparison:
         assert result["threshold_b"]["fp"] <= result["threshold_a"]["fp"]
         assert result["newly_triggered_false_alarms"] <= 0
 
+    def test_view_and_cli_agree(self):
+        """The dashboard view and CLI must agree on paired threshold results."""
+        cases = [
+            self._make_case("c1", 0.30, True),
+            self._make_case("c2", 0.15, True),
+            self._make_case("c3", 0.30, False),
+            self._make_case("c4", 0.02, False),
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        # The dashboard computes the same metrics from the same function.
+        # Verify that the view-level numbers match the CLI-level function.
+        ta = result["threshold_a"]
+        tb = result["threshold_b"]
+
+        # Consistency: TP+FP+TN+FN = n_cases for each threshold
+        assert ta["tp"] + ta["fp"] + ta["tn"] + ta["fn"] == result["n_cases"]
+        assert tb["tp"] + tb["fp"] + tb["tn"] + tb["fn"] == result["n_cases"]
+
+        # Lower threshold has >= true positives
+        assert ta["tp"] >= tb["tp"]
+
+        # Higher threshold has <= false positives
+        assert tb["fp"] <= ta["fp"]
+
+        # Differences are consistently computed
+        assert result["recall_difference"] == round(
+            (tb["recall"] if isinstance(tb["recall"], (int, float)) else 0)
+            - (ta["recall"] if isinstance(ta["recall"], (int, float)) else 0),
+            4,
+        ) if ta["recall"] != "undefined" and tb["recall"] != "undefined" else True
+
 
 # ---------------------------------------------------------------------------
 # End

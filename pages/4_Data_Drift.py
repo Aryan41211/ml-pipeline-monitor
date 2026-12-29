@@ -149,7 +149,130 @@ def _render_page():
                 h_df.columns = [c.replace("_", " ").title() for c in h_df.columns]
                 render_summary_table(h_df, columns=["Dataset", "Features Drifted", "Drift Score", "Created At"])
 
-    st.divider()
+    # ---------------------------------------------------------------------------
+    # Paired threshold comparison (ml-4)
+    # Shows both confusion matrices side by side (0.05 vs 0.25) on identical
+    # case-level inputs, with false alarms per 100 control cases and missed
+    # shifts per 100 shifted cases.
+    # ---------------------------------------------------------------------------
+    render_spacer("md")
+    render_section_title("Paired Threshold Comparison (0.05 vs 0.25)")
+    st.markdown(
+        "Comparing two alert thresholds on **identical case-level inputs**. "
+        "Each case is scored once; both thresholds are then applied to the same "
+        "scores. The lower threshold cannot reduce positive predictions on "
+        "fixed scores."
+    )
+
+    # Build synthetic case-level data for the paired comparison (exploratory,
+    # separate from frozen evaluation numbers).
+    import numpy as np
+
+    rng = np.random.default_rng(42)
+    n_control = 100
+    n_shifted = 50
+
+    # Control cases: scores clustered near 0 (no drift)
+    control_scores = rng.normal(0.02, 0.015, n_control)
+    control_scores = np.clip(control_scores, 0.0, 1.0)
+
+    # Shifted cases: scores clustered near 0.15 (drift present)
+    shifted_scores = rng.normal(0.15, 0.04, n_shifted)
+    shifted_scores = np.clip(shifted_scores, 0.0, 1.0)
+
+    # Build case list
+    cases = []
+    for i, s in enumerate(control_scores):
+        cases.append({"id": f"ctrl-{i}", "score": float(s), "label": False})
+    for i, s in enumerate(shifted_scores):
+        cases.append({"id": f"shift-{i}", "score": float(s), "label": True})
+
+    from scripts.drift_score import compare_thresholds_on_identical_cases
+
+    comparison = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+    ta = comparison["threshold_a"]  # 0.05
+    tb = comparison["threshold_b"]  # 0.25
+
+    col_a, col_b = st.columns(2, gap="large")
+    with col_a:
+        render_section_title("Threshold 0.05 (lower = more sensitive)")
+        component_kpi_card("TP", str(ta["tp"]), "True Positives")
+        component_kpi_card("FP", str(ta["fp"]), "False Positives")
+        component_kpi_card("TN", str(ta["tn"]), "True Negatives")
+        component_kpi_card("FN", str(ta["fn"]), "False Negatives")
+        component_kpi_card("Precision", str(ta["precision"]), "")
+        component_kpi_card("Recall", str(ta["recall"]), "")
+        component_kpi_card("F1", str(ta["f1"]), "")
+        component_kpi_card("FPR", str(ta["fpr"]), "FP / (FP+TN)")
+
+    with col_b:
+        render_section_title("Threshold 0.25 (higher = more conservative)")
+        component_kpi_card("TP", str(tb["tp"]), "True Positives")
+        component_kpi_card("FP", str(tb["fp"]), "False Positives")
+        component_kpi_card("TN", str(tb["tn"]), "True Negatives")
+        component_kpi_card("FN", str(tb["fn"]), "False Negatives")
+        component_kpi_card("Precision", str(tb["precision"]), "")
+        component_kpi_card("Recall", str(tb["recall"]), "")
+        component_kpi_card("F1", str(tb["f1"]), "")
+        component_kpi_card("FPR", str(tb["fpr"]), "FP / (FP+TN)")
+
+    render_spacer("md")
+    render_section_title("Trade-off Summary")
+    n_control_total = n_control
+    n_shifted_total = n_shifted
+
+    false_alarms_per_100_control = (
+        (tb["fp"] - ta["fp"]) / n_control_total * 100
+    ) if n_control_total > 0 else 0.0
+    missed_shifts_per_100_shifted = (
+        (tb["fn"] - ta["fn"]) / n_shifted_total * 100
+    ) if n_shifted_total > 0 else 0.0
+
+    k1, k2, k3 = st.columns(3, gap="large")
+    with k1:
+        component_kpi_card(
+            "Recall Change",
+            f"{comparison['recall_difference']:+.4f}",
+            "0.25 minus 0.05",
+            tone="danger" if comparison["recall_difference"] < 0 else "success",
+        )
+    with k2:
+        component_kpi_card(
+            "FPR Change",
+            f"{comparison['fpr_difference']:+.4f}",
+            "0.25 minus 0.05",
+            tone="success" if comparison["fpr_difference"] < 0 else "danger",
+        )
+    with k3:
+        component_kpi_card(
+            "F1 Change",
+            f"{comparison['f1_difference']:+.4f}",
+            "0.25 minus 0.05",
+            tone="success" if comparison["f1_difference"] > 0 else "danger",
+        )
+
+    st.markdown(
+        f"""
+        **Trade-offs (measured on {comparison['n_cases']} identical cases):**
+
+        - Lowering the threshold from 0.25 to 0.05 detects
+          **{comparison['newly_detected_shifts']} additional shift(s)** but triggers
+          **{comparison['newly_triggered_false_alarms']} additional false alarm(s)**.
+        - False alarms per 100 control cases: **{false_alarms_per_100_control:.1f}**
+          (going from 0.25 → 0.05 increases false alarms).
+        - Missed shifts per 100 shifted cases: **{missed_shifts_per_100_shifted:.1f}**
+          (going from 0.05 → 0.25 increases missed shifts).
+        - Lower threshold does not reduce positives:
+          **{comparison['lower_threshold_not_reducing_positives']**.
+
+        Neither threshold dominates: the choice depends on the relative cost of
+        false alarms vs. missed shifts (see the paired comparison CLI for the
+        full breakdown).
+        """
+    )
+
+st.divider()
 
 
 safe_render("Data Drift", _render_page)

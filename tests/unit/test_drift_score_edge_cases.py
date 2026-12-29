@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import pytest
 
+from scripts.drift_score import compare_thresholds_on_identical_cases
+
 
 def _make_result(tp: int, fp: int, tn: int, fn: int, threshold: float = 0.10) -> dict:
     return {
@@ -191,3 +193,136 @@ class TestBoundaryAtZeroZeroFive:
         assert (mean_psi > cutoff) is False  # mean says no drift
         assert (max_psi > cutoff) is True    # max says drift
         assert mean_psi != max_psi           # they disagree — must not silently reconcile
+
+
+# ---------------------------------------------------------------------------
+# ml-3: Paired threshold comparison (0.05 vs 0.25 on identical cases)
+# ---------------------------------------------------------------------------
+
+
+class TestPairedThresholdComparison:
+    """Compare 0.05 vs 0.25 thresholds on identical case-level inputs."""
+
+    def _make_case(self, case_id: str, score: float, is_drift: bool) -> dict:
+        return {"id": case_id, "score": score, "label": is_drift}
+
+    def test_identical_inputs_produce_consistent_results(self):
+        """Same scores at both thresholds: lower threshold detects more."""
+        cases = [
+            self._make_case("c1", 0.30, True),   # drift, above both
+            self._make_case("c2", 0.10, True),   # drift, between 0.05 and 0.25
+            self._make_case("c3", 0.03, True),   # drift, below both
+            self._make_case("c4", 0.30, False),  # no drift, above both
+            self._make_case("c5", 0.10, False),  # no drift, between 0.05 and 0.25
+            self._make_case("c6", 0.03, False),  # no drift, below both
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        ta = result["threshold_a"]  # 0.05
+        tb = result["threshold_b"]  # 0.25
+
+        # At 0.05: c1(drift,+), c2(drift,+), c3(drift,-), c4(no drift,+),
+        #          c5(no drift,+), c6(no drift,-)
+        assert ta["tp"] == 2   # c1, c2
+        assert ta["fp"] == 2   # c4, c5
+        assert ta["tn"] == 1   # c6
+        assert ta["fn"] == 1   # c3
+
+        # At 0.25: c1(drift,+), c2(drift,-), c3(drift,-),
+        #          c4(no drift,+), c5(no drift,-), c6(no drift,-)
+        assert tb["tp"] == 1   # c1
+        assert tb["fp"] == 1   # c4
+        assert tb["tn"] == 2   # c5, c6
+        assert tb["fn"] == 2   # c2, c3
+
+        # Lower threshold detects more positives
+        assert ta["tp"] + ta["fp"] >= tb["tp"] + tb["fp"]
+        assert ta["tp"] >= tb["tp"]
+
+    def test_lower_threshold_detects_more_shifts(self):
+        """Lower threshold should detect at least as many true drifts."""
+        cases = [
+            self._make_case("c1", 0.30, True),
+            self._make_case("c2", 0.15, True),
+            self._make_case("c3", 0.08, True),
+            self._make_case("c4", 0.30, False),
+            self._make_case("c5", 0.02, False),
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        # Lower threshold (0.05) detects >= true drifts than higher (0.25)
+        assert result["threshold_a"]["tp"] >= result["threshold_b"]["tp"]
+        # newly_detected_shifts = tb_tp - ta_tp <= 0 (higher threshold finds fewer)
+        assert result["newly_detected_shifts"] <= 0
+
+    def test_duplicate_ids_raise_error(self):
+        """Duplicate case IDs must fail explicitly."""
+        cases = [
+            self._make_case("c1", 0.30, True),
+            self._make_case("c1", 0.10, False),  # duplicate ID
+        ]
+        with pytest.raises(ValueError, match="Duplicate case IDs"):
+            compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+    def test_empty_cases(self):
+        """Empty case list should produce zero counts."""
+        result = compare_thresholds_on_identical_cases([], 0.05, 0.25)
+        assert result["n_cases"] == 0
+        assert result["threshold_a"]["tp"] == 0
+        assert result["threshold_a"]["fp"] == 0
+        assert result["threshold_a"]["tn"] == 0
+        assert result["threshold_a"]["fn"] == 0
+
+    def test_zero_denominators_return_undefined(self):
+        """When no negatives exist, FPR should be undefined."""
+        cases = [
+            self._make_case("c1", 0.30, True),   # all drift
+            self._make_case("c2", 0.10, True),
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        assert result["threshold_a"]["fpr"] == "undefined"
+        assert result["threshold_b"]["fpr"] == "undefined"
+
+    def test_zero_recall_denominator(self):
+        """When no positives exist, recall should be undefined."""
+        cases = [
+            self._make_case("c1", 0.30, False),  # all no drift
+            self._make_case("c2", 0.10, False),
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        assert result["threshold_a"]["recall"] == "undefined"
+        assert result["threshold_b"]["recall"] == "undefined"
+
+    def test_threshold_differences_reported(self):
+        """Recall, FPR, and F1 differences should be computed."""
+        cases = [
+            self._make_case("c1", 0.30, True),
+            self._make_case("c2", 0.15, True),
+            self._make_case("c3", 0.30, False),
+            self._make_case("c4", 0.02, False),
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        assert result["recall_difference"] is not None
+        assert result["fpr_difference"] is not None
+        assert result["f1_difference"] is not None
+
+    def test_higher_threshold_reduces_false_alarms(self):
+        """Higher threshold should reduce false positives."""
+        cases = [
+            self._make_case("c1", 0.30, False),  # no drift, above both
+            self._make_case("c2", 0.10, False),  # no drift, between
+            self._make_case("c3", 0.03, False),  # no drift, below both
+        ]
+        result = compare_thresholds_on_identical_cases(cases, 0.05, 0.25)
+
+        assert result["threshold_b"]["fp"] <= result["threshold_a"]["fp"]
+        assert result["newly_triggered_false_alarms"] <= 0
+
+
+# ---------------------------------------------------------------------------
+# End
+# ---------------------------------------------------------------------------
+

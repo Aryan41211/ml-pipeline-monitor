@@ -246,6 +246,161 @@ def print_source_summary(source: dict, label: str) -> None:
     print(f"- Schema recognized: {source['schema_match']}\n")
 
 
+def compare_thresholds_on_identical_cases(
+    cases: list[dict[str, Any]],
+    threshold_a: float = 0.05,
+    threshold_b: float = 0.25,
+) -> dict[str, Any]:
+    """Compare two thresholds on identical case-level inputs.
+
+    Applies both thresholds to the same set of case scores and reports
+    TP, FP, TN, FN, precision, recall, F1, FPR for each. Requires that
+    case IDs are unique and that both thresholds are applied to the exact
+    same set of cases. Raises ValueError if IDs are duplicated or if the
+    two threshold applications would operate on different cases.
+
+    Args:
+        cases: List of case dicts, each with:
+            - "id": unique case identifier
+            - "score": drift score (higher = more evidence of drift)
+            - "label": ground truth (True = drift, False = no drift)
+        threshold_a: First threshold (default 0.05).
+        threshold_b: Second threshold (default 0.25).
+
+    Returns:
+        Dict with per-threshold confusion matrices and comparison metrics.
+
+    Raises:
+        ValueError: If case IDs are not unique.
+    """
+    # Validate IDs are unique
+    ids = [c["id"] for c in cases]
+    if len(ids) != len(set(ids)):
+        from collections import Counter
+        dupes = [k for k, v in Counter(ids).items() if v > 1]
+        raise ValueError(
+            f"Duplicate case IDs found: {dupes}. "
+            "Each case must have a unique ID for paired comparison."
+        )
+
+    def evaluate_at_threshold(threshold: float) -> dict[str, Any]:
+        tp = fp = tn = fn = 0
+        for case in cases:
+            is_drift = case["label"]
+            predicted = case["score"] > threshold
+            if is_drift and predicted:
+                tp += 1
+            elif not is_drift and predicted:
+                fp += 1
+            elif not is_drift and not predicted:
+                tn += 1
+            elif is_drift and not predicted:
+                fn += 1
+
+        fpr_denominator = fp + tn
+        recall_denominator = tp + fn
+        precision_denominator = tp + fp
+
+        precision = tp / precision_denominator if precision_denominator > 0 else None
+        recall = tp / recall_denominator if recall_denominator > 0 else None
+        f1 = (
+            2 * precision * recall / (precision + recall)
+            if (precision is not None and recall is not None and precision + recall > 0)
+            else None
+        )
+        fpr = fp / fpr_denominator if fpr_denominator > 0 else None
+
+        return {
+            "threshold": threshold,
+            "tp": tp,
+            "fp": fp,
+            "tn": tn,
+            "fn": fn,
+            "total": tp + fp + tn + fn,
+            "precision": round(precision, 4) if precision is not None else "undefined",
+            "recall": round(recall, 4) if recall is not None else "undefined",
+            "f1": round(f1, 4) if f1 is not None else "undefined",
+            "fpr": round(fpr, 4) if fpr is not None else "undefined",
+            "fpr_denominator": fpr_denominator if fpr_denominator > 0 else "0 (no negatives)",
+            "recall_denominator": recall_denominator if recall_denominator > 0 else "0 (no positives)",
+        }
+
+    result_a = evaluate_at_threshold(threshold_a)
+    result_b = evaluate_at_threshold(threshold_b)
+
+    # With fixed scores, the lower threshold cannot reduce positive predictions.
+    # Verify this invariant.
+    pos_a = result_a["tp"] + result_a["fp"]
+    pos_b = result_b["tp"] + result_b["fp"]
+    if threshold_a < threshold_b and pos_a < pos_b:
+        raise ValueError(
+            f"Invariant violated: lower threshold {threshold_a} produced fewer "
+            f"positive predictions ({pos_a}) than higher threshold {threshold_b} "
+            f"({pos_b}) on identical scores."
+        )
+
+    # Compute differences
+    recall_diff = None
+    if isinstance(result_a["recall"], (int, float)) and isinstance(result_b["recall"], (int, float)):
+        recall_diff = round(result_b["recall"] - result_a["recall"], 4)
+
+    fpr_diff = None
+    if isinstance(result_a["fpr"], (int, float)) and isinstance(result_b["fpr"], (int, float)):
+        fpr_diff = round(result_b["fpr"] - result_a["fpr"], 4)
+
+    f1_diff = None
+    if isinstance(result_a["f1"], (int, float)) and isinstance(result_b["f1"], (int, float)):
+        f1_diff = round(result_b["f1"] - result_a["f1"], 4)
+
+    return {
+        "threshold_a": result_a,
+        "threshold_b": result_b,
+        "n_cases": len(cases),
+        "n_unique_ids": len(set(ids)),
+        "recall_difference": recall_diff,
+        "fpr_difference": fpr_diff,
+        "f1_difference": f1_diff,
+        "lower_threshold_not_reducing_positives": pos_a >= pos_b,
+        "newly_detected_shifts": result_b["tp"] - result_a["tp"],
+        "newly_triggered_false_alarms": result_b["fp"] - result_a["fp"],
+        "newly_missed_shifts": result_a["fn"] - result_b["fn"],
+        "newly_avoided_false_alarms": result_a["fp"] - result_b["fp"],
+    }
+
+
+def print_threshold_comparison(result: dict[str, Any]) -> None:
+    """Print a human-readable threshold comparison report."""
+    ta = result["threshold_a"]
+    tb = result["threshold_b"]
+
+    print("# Paired Threshold Comparison\n")
+    print(f"Number of cases: {result['n_cases']}")
+    print(f"Unique IDs: {result['n_unique_ids']}")
+    print()
+
+    for label, res in (("Threshold A", ta), ("Threshold B", tb)):
+        print(f"## {label} = {res['threshold']}")
+        print(f"- TP: {res['tp']}, FP: {res['fp']}, TN: {res['tn']}, FN: {res['fn']}")
+        print(f"- Precision: {res['precision']}")
+        print(f"- Recall: {res['recall']}")
+        print(f"- F1: {res['f1']}")
+        print(f"- FPR: {res['fpr']} (denominator: {res['fpr_denominator']})")
+        print()
+
+    print("## Differences (Threshold B − Threshold A)\n")
+    print(f"- Recall difference: {result['recall_difference']}")
+    print(f"- FPR difference: {result['fpr_difference']}")
+    print(f"- F1 difference: {result['f1_difference']}")
+    print(f"- Newly detected shifts: {result['newly_detected_shifts']}")
+    print(f"- Newly triggered false alarms: {result['newly_triggered_false_alarms']}")
+    print(f"- Newly missed shifts: {result['newly_missed_shifts']}")
+    print(f"- Newly avoided false alarms: {result['newly_avoided_false_alarms']}")
+    print(
+        f"- Lower threshold does not reduce positives: "
+        f"{result['lower_threshold_not_reducing_positives']}"
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Score drift detection benchmark results")
     parser.add_argument(

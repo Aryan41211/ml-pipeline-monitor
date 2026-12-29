@@ -221,6 +221,29 @@ pytest tests/load/ -v
 - [Deployment Guide](docs/DEPLOYMENT.md)
 - [Operations Manual](docs/OPERATIONS.md)
 - [CLAUDE.md](CLAUDE.md) - Development guidelines and architecture decisions
+- [Drift Score Comparator](scripts/drift_score.py) - Offline paired threshold comparison (0.05 vs 0.25 on identical inputs)
+
+## Drift Score Comparator
+
+The `scripts/drift_score.py` offline scorer reads saved benchmark results and reports
+TP, FP, TN, FN, precision, recall, F1, and FPR with explicit denominators. It:
+
+- **Identifies the source/protocol/generator/split** of each result file and refuses
+  cross-population comparisons (exit code 3) to prevent aggregating incompatible inputs.
+- **Computes metrics per method and threshold** with zero-denominator handling
+  (undefined, not zero).
+- **Compares thresholds 0.05 and 0.25 on identical cases** with paired TP/FP/FN/TN
+  reporting, showing newly detected shifts and newly triggered false alarms.
+
+Run:
+```bash
+python scripts/drift_score.py --benchmark experiment_results/mlpm_drift_benchmark.json
+python scripts/drift_score.py --compare file_a.json file_b.json
+```
+
+The Data Drift page (`pages/4_Data_Drift.py`) includes a paired threshold comparison
+view showing both confusion matrices side by side with false alarms per 100 control
+cases and missed shifts per 100 shifted cases.
 
 ## License
 

@@ -18,7 +18,8 @@ quarantined at the source rather than silently scored as drift or no-drift.
 
 from __future__ import annotations
 
-from typing import Tuple
+from collections import Counter
+from typing import Any, Dict, Tuple
 
 import numpy as np
 
@@ -329,3 +330,192 @@ def make_stream_scenarios(
                 }
             )
     return scenarios
+
+
+# ---------------------------------------------------------------------------
+# ml-2: family-grouped scenario generation with independent seeds
+# ---------------------------------------------------------------------------
+
+
+def build_family_grouped_scenarios(
+    *,
+    drift_types: list[str] | None = None,
+    intensities: list[float] | None = None,
+    n_features: int = 5,
+    n_samples: int = 1000,
+    base_seeds: list[int] | None = None,
+    families_per_combination: int = 1,
+) -> list[dict]:
+    """Build drift scenarios grouped by independent source families.
+
+    Each scenario carries a ``family_id`` that groups scenarios sharing the
+    same underlying base pair (same drift type, intensity, features, samples
+    and family seed). Families are the unit of splitting: when dev and
+    holdout sets are drawn, entire families go to one split, so no base
+    pair appears in both.
+
+    Each family gets its own independent seed stream derived from a base
+    seed plus the family index, preventing correlated draws across families.
+
+    Parameters
+    ----------
+    drift_types : list[str] | None
+        Drift types to generate. Defaults to all registered types.
+    intensities : list[float] | None
+        Drift intensities. Defaults to [0.5, 1.0, 2.0].
+    n_features : int
+        Number of features per scenario.
+    n_samples : int
+        Number of samples per distribution.
+    base_seeds : list[int] | None
+        Base seeds for each family stream. Defaults to [42, 43, 44].
+    families_per_combination : int
+        How many independent families to generate per (drift_type, intensity)
+        combination. Each family gets a unique family_id and seed.
+
+    Returns
+    -------
+    list[dict]
+        Scenario dicts with keys: drift_type, intensity, n_features,
+        n_samples, seed, expected_drift, family_id, family_seed.
+    """
+    if drift_types is None:
+        drift_types = sorted(VALID_DRIFT_TYPES - {"no_drift"}) | {"no_drift"}
+    if intensities is None:
+        intensities = [0.5, 1.0, 2.0]
+    if base_seeds is None:
+        base_seeds = [42, 43, 44]
+
+    _validate_positive("n_features", n_features)
+    _validate_positive("n_samples", n_samples)
+    _validate_positive("families_per_combination", families_per_combination)
+
+    scenarios: list[dict] = []
+    family_counter = 0
+
+    for drift_type in drift_types:
+        for intensity in intensities:
+            for family_idx in range(families_per_combination):
+                family_id = f"family_{family_counter:04d}"
+                # Each family gets its own independent seed stream:
+                # base seed + family index ensures no correlation between
+                # families even when base seeds are close together.
+                family_seed = base_seeds[family_counter % len(base_seeds)] + family_counter
+                _validate_non_negative("intensity", intensity)
+
+                scenarios.append(
+                    {
+                        "drift_type": drift_type,
+                        "intensity": intensity,
+                        "n_features": n_features,
+                        "n_samples": n_samples,
+                        "seed": family_seed,
+                        "expected_drift": drift_type != "no_drift",
+                        "family_id": family_id,
+                        "family_seed": family_seed,
+                    }
+                )
+                family_counter += 1
+
+    return scenarios
+
+
+def split_scenarios_by_family(
+    scenarios: list[dict], dev_fraction: float = 0.6, seed: int = 42
+) -> tuple[list[dict], list[dict]]:
+    """Split scenarios into dev and holdout sets by family.
+
+    Entire families go to one split; no family_id appears in both dev and
+    holdout. This guarantees that no base pair (same underlying data) is
+    shared between the two sets.
+
+    Parameters
+    ----------
+    scenarios : list[dict]
+        Scenario dicts, each carrying a ``family_id`` key.
+    dev_fraction : float
+        Fraction of families to allocate to dev (0 < dev_fraction < 1).
+    seed : int
+        Random seed for the family-level split (deterministic).
+
+    Returns
+    -------
+    (dev_scenarios, holdout_scenarios) : tuple of list[dict]
+    """
+    if not 0.0 < dev_fraction < 1.0:
+        raise ValueError(f"dev_fraction must be in (0, 1), got {dev_fraction}")
+
+    # Group scenarios by family_id.
+    families: dict[str, list[dict]] = {}
+    for scen in scenarios:
+        fid = scen.get("family_id")
+        if fid is None:
+            raise ValueError(
+                "Scenario missing 'family_id'. Use build_family_grouped_scenarios()."
+            )
+        families.setdefault(fid, []).append(scen)
+
+    # Shuffle family IDs deterministically.
+    rng = np.random.default_rng(seed)
+    family_ids = list(families.keys())
+    family_ids = [fid for _, fid in sorted(zip(rng.permutation(len(family_ids)), family_ids))]
+
+    n_dev = max(1, int(len(family_ids) * dev_fraction))
+    dev_families = set(family_ids[:n_dev])
+    holdout_families = set(family_ids[n_dev:])
+
+    dev_scenarios: list[dict] = []
+    holdout_scenarios: list[dict] = []
+    for scen in scenarios:
+        if scen["family_id"] in dev_families:
+            dev_scenarios.append(scen)
+        else:
+            holdout_scenarios.append(scen)
+
+    return dev_scenarios, holdout_scenarios
+
+
+def verify_family_disjointness(
+    dev_scenarios: list[dict], holdout_scenarios: list[dict]
+) -> dict[str, Any]:
+    """Verify that no family_id appears in both dev and holdout.
+
+    Also checks that no (drift_type, intensity, seed) tuple is shared,
+    which would indicate correlated base pairs even across different
+    family IDs.
+
+    Parameters
+    ----------
+    dev_scenarios : list[dict]
+        Dev scenarios.
+    holdout_scenarios : list[dict]
+        Holdout scenarios.
+
+    Returns
+    -------
+    dict
+        {"disjoint": bool, "shared_families": [...], "shared_signatures": [...]}
+    """
+    from collections import Counter
+
+    dev_families = {s.get("family_id") for s in dev_scenarios if s.get("family_id")}
+    holdout_families = {s.get("family_id") for s in holdout_scenarios if s.get("family_id")}
+    shared_families = sorted(dev_families & holdout_families)
+
+    # Also check for shared (drift_type, intensity, seed) signatures which
+    # would indicate the same base pair regenerated under different names.
+    dev_sigs = {
+        (s.get("drift_type"), s.get("intensity"), s.get("seed")) for s in dev_scenarios
+    }
+    holdout_sigs = {
+        (s.get("drift_type"), s.get("intensity"), s.get("seed")) for s in holdout_scenarios
+    }
+    shared_signatures = sorted(dev_sigs & holdout_sigs)
+
+    return {
+        "disjoint": len(shared_families) == 0 and len(shared_signatures) == 0,
+        "shared_families": shared_families,
+        "shared_signatures": shared_signatures,
+        "n_dev_families": len(dev_families),
+        "n_holdout_families": len(holdout_families),
+    }

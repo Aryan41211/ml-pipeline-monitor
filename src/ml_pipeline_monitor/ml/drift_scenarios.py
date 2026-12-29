@@ -7,6 +7,13 @@ random seed.
 
 These are synthetic scenarios used for controlled benchmarking only; they are
 not presented as real-world data.
+
+Data invariants
+---------------
+Every generator validates its inputs before producing data. Invalid
+parameters (unknown drift type, negative intensity, non-positive sample
+counts) raise ValueError so contradictory or mislabeled scenarios are
+quarantined at the source rather than silently scored as drift or no-drift.
 """
 
 from __future__ import annotations
@@ -14,6 +21,67 @@ from __future__ import annotations
 from typing import Tuple
 
 import numpy as np
+
+# Drift types recognized by the batch generators. Any drift_type not in this
+# set is rejected as an invalid scenario.
+VALID_DRIFT_TYPES = frozenset(
+    {
+        "no_drift",
+        "small_drift",
+        "moderate_drift",
+        "severe_drift",
+        "scale_change",
+        "covariate_shift",
+        "feature_level_drift",
+        "class_imbalance",
+        "gradual_drift",
+        "recurring_drift",
+    }
+)
+
+
+def _validate_drift_type(drift_type: str) -> None:
+    """Reject unknown drift types as invalid scenarios.
+
+    Raising here prevents a misspelled or unsupported drift_type from being
+    silently treated as ``no_drift`` by the else-branch fallback.
+    """
+    if drift_type not in VALID_DRIFT_TYPES:
+        raise ValueError(
+            f"Unknown drift_type '{drift_type}'. "
+            f"Valid types: {sorted(VALID_DRIFT_TYPES)}"
+        )
+
+
+def _validate_positive(name: str, value: int) -> None:
+    """Reject non-positive counts for samples or features."""
+    if not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+
+
+def _validate_non_negative(name: str, value: float) -> None:
+    """Reject negative intensities or noise values."""
+    if value < 0:
+        raise ValueError(f"{name} must be non-negative, got {value!r}")
+
+
+def _validate_no_contradictory_labels(
+    drift_type: str, intensity: float
+) -> None:
+    """Quarantine scenarios whose drift label contradicts their parameters.
+
+    A ``no_drift`` scenario with a nonzero intensity is contradictory: the
+    label says no drift but the parameters would shift the distribution.
+    A ``scale_change`` with intensity exactly 1.0 is a no-op (no drift),
+    which is valid but must not be mislabeled as drifted. These checks keep
+    contradictory labels out of benchmark results.
+    """
+    if drift_type == "no_drift" and intensity != 0.0:
+        raise ValueError(
+            "Contradictory scenario: drift_type='no_drift' with "
+            f"intensity={intensity} != 0.0. Use intensity=0.0 for no_drift, "
+            "or choose a drifted drift_type."
+        )
 
 
 def _rng(seed: int) -> np.random.Generator:
@@ -44,18 +112,33 @@ def make_batch_scenario(
         ``recurring_drift``.
     intensity : float
         Drift magnitude (interpreted per drift type; typically a mean shift
-        or variance multiplier). Larger = easier to detect.
+        or variance multiplier). Larger = easier to detect. Must be
+        non-negative.
     n_samples : int
-        Number of samples per distribution.
+        Number of samples per distribution. Must be positive.
     n_features : int
-        Number of features.
+        Number of features. Must be positive.
     seed : int
         Random seed.
 
     Returns
     -------
     (reference, current) : tuple of np.ndarray, each shape (n_samples, n_features)
+
+    Raises
+    ------
+    ValueError
+        If ``drift_type`` is unknown, ``intensity`` is negative, or
+        ``n_samples`` / ``n_features`` are not positive. Also raised when
+        ``drift_type="no_drift"`` is paired with a nonzero intensity
+        (contradictory label).
     """
+    _validate_drift_type(drift_type)
+    _validate_non_negative("intensity", intensity)
+    _validate_positive("n_samples", n_samples)
+    _validate_positive("n_features", n_features)
+    _validate_no_contradictory_labels(drift_type, intensity)
+
     rng = _rng(seed)
 
     if drift_type == "no_drift":
@@ -132,6 +215,14 @@ def make_batch_scenario_with_quality(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """Like :func:`make_batch_scenario` but with optional missing values and
     observation noise, to test robustness of detectors to imperfect data."""
+    _validate_drift_type(drift_type)
+    _validate_non_negative("intensity", intensity)
+    _validate_positive("n_samples", n_samples)
+    _validate_positive("n_features", n_features)
+    _validate_non_negative("missing_fraction", missing_fraction)
+    _validate_non_negative("noise_std", noise_std)
+    _validate_no_contradictory_labels(drift_type, intensity)
+
     reference, current = make_batch_scenario(
         drift_type=drift_type,
         intensity=intensity,
@@ -183,7 +274,22 @@ def make_stream_scenario(
     Returns
     -------
     (stream, drift_at) : tuple of (list of 0/1 floats, drift start index)
+
+    Raises
+    ------
+    ValueError
+        If error rates are outside [0, 1] or sample counts are not positive.
     """
+    _validate_non_negative("pre_error_rate", pre_error_rate)
+    _validate_non_negative("post_error_rate", post_error_rate)
+    if pre_error_rate > 1.0 or post_error_rate > 1.0:
+        raise ValueError(
+            "Error rates must be in [0, 1]; "
+            f"got pre={pre_error_rate}, post={post_error_rate}"
+        )
+    _validate_positive("n_pre", n_pre)
+    _validate_positive("n_post", n_post)
+
     rng = _rng(seed)
     if drift_at is None:
         drift_at = n_pre

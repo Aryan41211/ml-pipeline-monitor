@@ -20,7 +20,6 @@ from ml_pipeline_monitor.ml.drift_scenarios import (
 @pytest.mark.parametrize(
     "drift_type",
     [
-        "no_drift",
         "small_drift",
         "moderate_drift",
         "severe_drift",
@@ -56,9 +55,13 @@ def test_make_batch_scenario_shapes_and_determinism(drift_type):
 
 
 def test_no_drift_is_similar():
-    """no_drift should produce reference/current with similar means."""
+    """no_drift should produce reference/current with similar means.
+
+    no_drift requires intensity=0.0 (nonzero intensity with no_drift is a
+    contradictory label and is rejected by the generator).
+    """
     ref, cur = make_batch_scenario(
-        drift_type="no_drift", intensity=0.7, n_samples=1000, n_features=5, seed=42
+        drift_type="no_drift", intensity=0.0, n_samples=1000, n_features=5, seed=42
     )
     ref_mean = float(np.mean(ref))
     cur_mean = float(np.mean(cur))
@@ -141,3 +144,126 @@ def test_make_stream_scenarios_matrix():
         assert "seed" in s
         assert "intensity" in s
         assert s["post_error_rate"] > s["pre_error_rate"]
+
+
+# ---------------------------------------------------------------------------
+# ml-1: data invariants, no-op transformations, contradictory label quarantine
+# ---------------------------------------------------------------------------
+
+
+class TestNoDriftInvariant:
+    """no_drift with intensity=0.0 must produce indistinguishable distributions."""
+
+    def test_no_drift_zero_intensity_means_match(self):
+        ref, cur = make_batch_scenario(
+            drift_type="no_drift", intensity=0.0, n_samples=1000, n_features=5, seed=42
+        )
+        ref_mean = float(np.mean(ref))
+        cur_mean = float(np.mean(cur))
+        assert abs(ref_mean - cur_mean) < 0.05
+
+    def test_no_drift_zero_intensity_identical_shape(self):
+        ref, cur = make_batch_scenario(
+            drift_type="no_drift", intensity=0.0, n_samples=100, n_features=3, seed=7
+        )
+        assert ref.shape == cur.shape == (100, 3)
+
+
+class TestNoOpScaleChange:
+    """scale_change with intensity=1.0 is a no-op (variance multiplier of 1)."""
+
+    def test_scale_change_intensity_one_means_match(self):
+        ref, cur = make_batch_scenario(
+            drift_type="scale_change", intensity=1.0, n_samples=1000, n_features=5, seed=42
+        )
+        ref_mean = float(np.mean(ref))
+        cur_mean = float(np.mean(cur))
+        assert abs(ref_mean - cur_mean) < 0.05
+
+    def test_scale_change_intensity_one_variance_matches(self):
+        ref, cur = make_batch_scenario(
+            drift_type="scale_change", intensity=1.0, n_samples=1000, n_features=5, seed=42
+        )
+        ref_var = float(np.var(ref))
+        cur_var = float(np.var(cur))
+        assert abs(ref_var - cur_var) < 0.1
+
+
+class TestInvalidDriftTypeRejected:
+    """Unknown drift types must raise ValueError (quarantined at source)."""
+
+    def test_unknown_drift_type_raises(self):
+        with pytest.raises(ValueError, match="Unknown drift_type"):
+            make_batch_scenario(
+                drift_type="not_a_real_drift", intensity=0.7, n_samples=100, n_features=5, seed=42
+            )
+
+    def test_empty_drift_type_raises(self):
+        with pytest.raises(ValueError, match="Unknown drift_type"):
+            make_batch_scenario(
+                drift_type="", intensity=0.7, n_samples=100, n_features=5, seed=42
+            )
+
+
+class TestNegativeIntensityRejected:
+    """Negative intensity is an invalid scenario parameter."""
+
+    def test_negative_intensity_raises(self):
+        with pytest.raises(ValueError, match="intensity must be non-negative"):
+            make_batch_scenario(
+                drift_type="moderate_drift", intensity=-0.5, n_samples=100, n_features=5, seed=42
+            )
+
+
+class TestNonPositiveCountsRejected:
+    """Non-positive sample/feature counts are invalid."""
+
+    def test_zero_samples_raises(self):
+        with pytest.raises(ValueError, match="n_samples must be a positive integer"):
+            make_batch_scenario(
+                drift_type="moderate_drift", intensity=0.7, n_samples=0, n_features=5, seed=42
+            )
+
+    def test_negative_features_raises(self):
+        with pytest.raises(ValueError, match="n_features must be a positive integer"):
+            make_batch_scenario(
+                drift_type="moderate_drift", intensity=0.7, n_samples=100, n_features=-3, seed=42
+            )
+
+
+class TestContradictoryLabelsQuarantined:
+    """no_drift with nonzero intensity is a contradictory label and must be rejected."""
+
+    def test_no_drift_nonzero_intensity_raises(self):
+        with pytest.raises(ValueError, match="Contradictory scenario"):
+            make_batch_scenario(
+                drift_type="no_drift", intensity=0.7, n_samples=100, n_features=5, seed=42
+            )
+
+    def test_no_drift_small_intensity_raises(self):
+        with pytest.raises(ValueError, match="Contradictory scenario"):
+            make_batch_scenario(
+                drift_type="no_drift", intensity=0.01, n_samples=100, n_features=5, seed=42
+            )
+
+
+class TestStreamValidation:
+    """Stream scenario input validation."""
+
+    def test_negative_pre_error_rate_raises(self):
+        with pytest.raises(ValueError, match="pre_error_rate must be non-negative"):
+            make_stream_scenario(
+                pre_error_rate=-0.1, post_error_rate=0.35, n_pre=50, n_post=50, seed=42
+            )
+
+    def test_error_rate_above_one_raises(self):
+        with pytest.raises(ValueError, match="Error rates must be in \[0, 1\]"):
+            make_stream_scenario(
+                pre_error_rate=0.1, post_error_rate=1.5, n_pre=50, n_post=50, seed=42
+            )
+
+    def test_zero_n_pre_raises(self):
+        with pytest.raises(ValueError, match="n_pre must be a positive integer"):
+            make_stream_scenario(
+                pre_error_rate=0.1, post_error_rate=0.35, n_pre=0, n_post=50, seed=42
+            )
